@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gmail Batch Sender</title>
+  <link rel="stylesheet" href="dashboard.css">
+  <script src="batch.js" defer></script>
+  <script src="dashboard.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="page-header">
+      <h1>Gmail Batch Sender</h1>
+      <p>Keep your Gmail tab open while the batch runs.</p>
+    </header>
+    <div id="feedback" role="status" tabindex="-1" hidden></div>
+    <div class="layout">
+      <form id="editor" class="panel">
+        <fieldset id="fields">
+          <legend>Batch setup</legend>
+          <label for="recipients">Recipients</label>
+          <div class="row upload">
+            <label class="button secondary" for="csv">Upload CSV</label>
+            <input id="csv" class="visually-hidden" type="file" accept=".csv,text/csv">
+            <span id="import-summary"></span>
+          </div>
+          <textarea id="recipients" rows="5" aria-describedby="recipient-help" placeholder="alex@example.com,Alex&#10;sam@example.com,Sam"></textarea>
+          <p id="recipient-help" class="hint">Enter one recipient per line as email, first name, full name. Names are optional. CSV files can have Email, First Name, and Name or Full Name headers.</p>
+
+          <label for="subject">Subject</label>
+          <input id="subject" type="text" required>
+          <label for="message">Message</label>
+          <textarea id="message" rows="7" required></textarea>
+          <div class="row template-tools">
+            <button id="insert-first-name" type="button" class="secondary" aria-describedby="insert-help">First name</button>
+            <p id="insert-help" class="hint">Insert at the cursor in the subject or message.</p>
+          </div>
+          <label class="checkbox"><input id="personalize" type="checkbox"> Replace <code>{{First name}}</code> in the subject and message</label>
+          <div id="fallback-row" hidden>
+            <label for="fallback">Fallback for missing names</label>
+            <input id="fallback" type="text" placeholder="e.g. there">
+          </div>
+
+          <label for="send-mode">Send mode</label>
+          <select id="send-mode">
+            <option value="auto">Automatic send</option>
+            <option value="manual">Manual send in Gmail</option>
+          </select>
+          <p id="manual-help" class="hint" hidden>Review each draft and click Send in Gmail yourself.</p>
+          <div id="delay-settings">
+            <label for="delay-mode">Delay between sends</label>
+            <select id="delay-mode">
+              <option value="fixed">Fixed</option>
+              <option value="random">Random range</option>
+            </select>
+            <div class="row timing">
+              <div>
+                <label for="min" id="min-label">Minutes</label>
+                <input id="min" type="number" min="0" max="1440" step="any" value="0.25" required aria-describedby="delay-help">
+              </div>
+              <div id="max-row" hidden>
+                <label for="max">Maximum minutes</label>
+                <input id="max" type="number" min="0" max="1440" step="any" value="0.5" aria-describedby="delay-help">
+              </div>
+            </div>
+            <p id="delay-help" class="hint">Decimals are allowed. For example, 0.5 minutes is 30 seconds.</p>
+            <label for="max-per-run">Maximum sends per run</label>
+            <input id="max-per-run" type="number" min="1" step="1" inputmode="numeric" placeholder="Unlimited" aria-describedby="max-per-run-help">
+            <p id="max-per-run-help" class="hint">Pause after this many confirmed sends. Leave blank to send the full batch.</p>
+          </div>
+          <button type="submit">Preview batch</button>
+        </fieldset>
+      </form>
+
+      <section class="panel" aria-labelledby="preview-title">
+        <h2 id="preview-title">Preview and progress</h2>
+        <p id="progress" aria-live="polite">Preview the batch to review the messages before sending.</p>
+        <p id="note" class="hint" aria-live="polite" hidden></p>
+        <div id="details" hidden>
+          <label for="preview-recipient">Preview message for</label>
+          <select id="preview-recipient"></select>
+          <article class="message-preview">
+            <p id="preview-subject"></p>
+            <p id="preview-body"></p>
+          </article>
+        </div>
+        <div id="launch" hidden>
+          <label for="gmail-tab">Send from Gmail tab</label>
+          <div class="row tabs">
+            <select id="gmail-tab" aria-label="Gmail tab"></select>
+            <button type="button" class="secondary" id="refresh">Refresh</button>
+          </div>
+          <button id="start" type="button">Start sending</button>
+        </div>
+        <div class="row actions">
+          <button id="pause" type="button" class="secondary" hidden>Pause after current message</button>
+          <button id="resume" type="button" hidden>Resume pending messages</button>
+          <button id="end" type="button" class="secondary" hidden>End batch</button>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

@@ -1,0 +1,196 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Gmail Batch Sender test fixture</title>
+<button id="compose">Compose</button>
+<div role="status"><span>Message sent</span></div>
+<pre id="result">WAITING</pre>
+<script>
+let listener;
+let stored;
+const snapshots = [];
+const clicks = [];
+let suppressNotice = false;
+const layout = location.search.slice(1);
+const modern = layout === "enter" || layout === "suggestion-only";
+window.chrome = {
+  runtime: { id: "test", onMessage: { addListener(fn) { listener = fn; } } },
+  storage: { local: { async set({ job }) { stored = structuredClone(job); snapshots.push(stored); } } }
+};
+document.querySelector("#compose").addEventListener("click", () => {
+  const draft = document.createElement("div");
+  draft.setAttribute("role", modern ? "region" : "dialog");
+  const recipients = modern
+    ? '<div name="to"><input role="combobox"><div role="listbox" id="chips"></div></div><div role="listbox" id="suggestions"><span role="option" data-hovercard-id="other@example.com">Other</span></div>'
+    : '<input aria-label="To recipients"><div id="chips"></div>';
+  const body = modern
+    ? '<div class="Ap"><div contenteditable="true" g_editable="true"><i>Signature</i></div></div>'
+    : '<div contenteditable="true" aria-label="Message Body"><i>Signature</i></div>';
+  const subjectField = modern ? '<input aria-label="Subject">' : '<input name="subjectbox">';
+  draft.innerHTML = recipients + subjectField + body + '<button>Send</button>';
+  document.body.append(draft);
+  const [to, subject] = draft.querySelectorAll("input");
+  const editor = draft.querySelector("[contenteditable]");
+  const chips = draft.querySelector("#chips");
+  function commit() {
+    if (!to.value) return;
+    if (layout === "suggestion-only") {
+      draft.querySelector("#suggestions span").setAttribute("data-hovercard-id", to.value);
+      to.value = "";
+      return;
+    }
+    const chip = document.createElement("span");
+    chip.textContent = to.value;
+    if (layout === "enter") {
+      chip.setAttribute("role", "option");
+      chip.setAttribute("data-name", "Contact");
+      chip.setAttribute("data-hovercard-id", to.value);
+      draft.querySelector("#suggestions").remove();
+    } else if (layout === "classic") {
+      chip.className = "vR";
+      const backing = document.createElement("input");
+      backing.type = "hidden";
+      backing.name = "to";
+      backing.value = `Contact <${to.value}>`;
+      chip.append(backing);
+    } else {
+      chip.setAttribute("email", to.value);
+    }
+    chips.append(chip);
+    to.value = "";
+  }
+  if (modern) {
+    to.addEventListener("keydown", (event) => { if (event.key === "Enter") commit(); });
+  } else {
+    to.addEventListener("blur", commit);
+  }
+  draft.querySelector("button").addEventListener("click", () => {
+    clicks.push([chips.textContent, subject.value, editor.innerText]);
+    draft.remove();
+    if (!suppressNotice) {
+      document.querySelector('[role="status"]').innerHTML = "<span>Message sent</span><button>Undo</button>";
+    }
+  });
+});
+</script>
+<script src="../batch.js"></script>
+<script src="../gmail.js"></script>
+<script>
+function assert(value, label) {
+  if (!value) throw new Error(label);
+}
+
+function sendCommand(message) {
+  return new Promise((resolve, reject) => listener(message, { id: "test" }, (reply) => {
+    if (reply?.error) reject(new Error(reply.error));
+    else resolve(reply);
+  }));
+}
+
+async function until(check) {
+  for (let i = 0; i < 170; i++) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`Timed out. Batch state: ${stored?.state}. ${stored?.note}`);
+}
+
+async function test() {
+  const csv = '\ufeff"First name",Email,Company\r\n"Al ""AJ""",al@example.com,One\r\nBea,bea@example.com,Two';
+  const rows = Batch.readRecipients(csv);
+  assert(rows[0].firstName === 'Al "AJ"', "CSV quotes and column order");
+  const named = Batch.readRecipients('Full Name,Email,First Name\n"Al Rivera, Jr.",al@example.com,\nBeatrice Chen,bea@example.com,Bea');
+  assert(named[0].fullName === "Al Rivera, Jr." && named[0].firstName === "Al", "full-name import and derivation");
+  assert(named[1].firstName === "Bea", "explicit first name takes priority");
+  assert(Batch.readRecipients("Email,Name\njo@example.com,Jo Lee")[0].firstName === "Jo", "Name header alias");
+  assert(JSON.stringify(Batch.readRecipients(named.map(Batch.recipientLine).join("\n"))) === JSON.stringify(named),
+    "imported names survive editing format round trip");
+  const raw = Batch.build([...rows, { email: "AL@example.com", firstName: "duplicate" }],
+    "Hello {{First name}}", "Hi {{First name}},\n\nA second paragraph.", true, "", { min: 3, max: 3 });
+  assert(raw.recipients.length === 2 && raw.duplicates === 1, "case-insensitive duplicates");
+  const missing = { email: "test@example.com", firstName: "" };
+  const fallback = Batch.build([missing], "Hello", "{{First name}}", true, "$&", { min: 0, max: 0 });
+  assert(Batch.renderMessage(fallback, missing).body === "$&", "literal fallback");
+  const minutes = Batch.delayFromMinutes(0.5, 2);
+  assert(minutes.min === 30 && minutes.max === 120, "fractional-minute range converted to seconds");
+  for (let i = 0; i < 30; i++) {
+    assert([1000, 2000, 3000].includes(Batch.delayMilliseconds({ min: 1, max: 3 })), "random delay in bounds");
+  }
+  await sendCommand({ type: "start", job: { ...raw, id: "one", mailbox: location.pathname } });
+  await until(() => stored?.recipients[0].status === "Sent" || stored?.state === "Paused");
+  const draft = document.querySelector('[role="dialog"]');
+  assert(stored?.state !== "Paused", `${stored?.note} ${JSON.stringify({
+    to: draft?.querySelector("input")?.value,
+    subject: draft?.querySelector('[name="subjectbox"]')?.value,
+    body: draft?.querySelector("[contenteditable]")?.innerText
+  })}`);
+  assert(clicks.length === 1, "delay before next click");
+  await sendCommand({ type: "pause", job: stored });
+  await until(() => stored.state === "Paused");
+  assert(clicks.length === 1 && stored.recipients[1].status === "Pending", "pause preserves pending");
+  await sendCommand({ type: "resume", job: stored });
+  await until(() => stored.state === "Complete");
+  assert(clicks.length === 2, "resume only pending");
+  assert(clicks[0][2] === 'Hi Al "AJ",\n\nA second paragraph.', "multiline personalized body");
+  assert(clicks[1][0] === "bea@example.com" && clicks[1][1] === "Hello Bea", "recipient and subject");
+  assert(snapshots.some((job) => job.recipients[0].status === "Unconfirmed"), "durable send checkpoint");
+  suppressNotice = true;
+  const next = Batch.build(rows.slice(0, 1), "Subject", "Body", false, "", { min: 0, max: 0 });
+  await sendCommand({ type: "start", job: { ...next, id: "two", mailbox: location.pathname } });
+  await until(() => stored.state === "Paused");
+  assert(stored.recipients[0].status === "Unconfirmed", "old toast cannot confirm a new send");
+  await sendCommand({ type: "resume", job: stored });
+  await until(() => stored.state === "Complete");
+  assert(clicks.length === 3, "unconfirmed send is never retried");
+}
+
+async function manualTest() {
+  const recipients = Batch.readRecipients("al@example.com,Al\nbea@example.com,Bea");
+  const batch = Batch.build(recipients, "Hello {{First name}}", "Draft", true, "", null, "manual");
+  const result = document.querySelector("#result");
+  await sendCommand({ type: "start", job: { ...batch, id: "manual", mailbox: location.pathname } });
+  await until(() => stored.recipients[0].status === "Draft ready");
+  assert(clicks.length === 0, "manual mode does not click Send");
+  result.textContent = "CLICK FIRST";
+  await until(() => stored.state === "Ready");
+  assert(clicks.length === 1 && stored.recipients[0].status === "Sent" &&
+    stored.recipients[1].status === "Pending" && !document.querySelector('[role="dialog"]'),
+  "first confirmation waits for an explicit next draft request");
+  await sendCommand({ type: "resume", job: stored });
+  await until(() => stored.recipients[1].status === "Draft ready");
+  assert(clicks.length === 1, "next draft also waits for a user click");
+  result.textContent = "CLICK SECOND";
+  await until(() => stored.state === "Complete");
+  assert(clicks.length === 2 && clicks[1][1] === "Hello Bea", "second draft was personalized and confirmed");
+}
+
+async function suggestionTest() {
+  const recipients = Batch.readRecipients("al@example.com,Al");
+  const batch = Batch.build(recipients, "Hello", "Draft", false, "", { min: 0, max: 0 });
+  await sendCommand({ type: "start", job: { ...batch, id: "suggestion", mailbox: location.pathname } });
+  await until(() => stored.state === "Paused");
+  assert(clicks.length === 0 && stored.recipients[0].status === "Pending", "suggestions do not count as accepted recipients");
+}
+
+async function limitTest() {
+  const recipients = Batch.readRecipients("al@example.com\nbea@example.com\ncy@example.com\nde@example.com\neva@example.com");
+  const batch = Batch.build(recipients, "Hello", "Draft", false, "", { min: 0, max: 0 }, "auto", 2);
+  await sendCommand({ type: "start", job: { ...batch, id: "limited", mailbox: location.pathname } });
+  await until(() => stored.state === "Paused");
+  assert(clicks.length === 2 && stored.note.startsWith("Per-run limit reached"), "first run stops at the limit");
+  assert(stored.recipients.slice(2).every(({ status }) => status === "Pending"), "remaining recipients stay pending");
+  await sendCommand({ type: "resume", job: stored });
+  await until(() => stored.state === "Paused");
+  assert(clicks.length === 4 && stored.recipients[4].status === "Pending", "resuming gets a fresh limit");
+  await sendCommand({ type: "resume", job: stored });
+  await until(() => stored.state === "Complete");
+  assert(clicks.length === 5 && new Set(clicks.map(([email]) => email)).size === 5,
+    "the last run completes without sending to any recipient twice");
+}
+
+const cases = { manual: manualTest, "suggestion-only": suggestionTest, limit: limitTest };
+const run = cases[layout] || test;
+run().then(
+  () => { document.querySelector("#result").textContent = "PASS"; },
+  (error) => { document.querySelector("#result").textContent = `FAIL: ${error.message}`; }
+);
+</script>
